@@ -5,8 +5,10 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 ToolHandler = Callable[[Mapping[str, Any]], Any]
@@ -130,6 +132,21 @@ def calculator(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return {"expression": expression, "value": _evaluate_expression(tree)}
 
 
+def current_time(arguments: Mapping[str, Any]) -> dict[str, str]:
+    timezone_name = arguments.get("timezone", "Asia/Shanghai")
+    if not isinstance(timezone_name, str) or not timezone_name.strip():
+        raise ToolError("invalid_arguments", "时区必须是非空字符串")
+    try:
+        zone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise ToolError("invalid_timezone", f"未知时区：{timezone_name}") from exc
+    now = datetime.now(zone)
+    return {
+        "timezone": timezone_name,
+        "iso8601": now.isoformat(timespec="seconds"),
+    }
+
+
 def build_default_registry(sandbox_root: Path | None = None) -> ToolRegistry:
     calculator_spec = {
         "type": "function",
@@ -149,6 +166,27 @@ def build_default_registry(sandbox_root: Path | None = None) -> ToolRegistry:
             },
         },
     }
+    time_spec = {
+        "type": "function",
+        "function": {
+            "name": "current_time",
+            "description": "查询指定 IANA 时区的当前时间。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "timezone": {
+                        "type": "string",
+                        "description": "IANA 时区，默认 Asia/Shanghai。",
+                        "default": "Asia/Shanghai",
+                    }
+                },
+                "additionalProperties": False,
+            },
+        },
+    }
     return ToolRegistry(
-        [ToolDefinition(name="calculator", spec=calculator_spec, handler=calculator)]
+        [
+            ToolDefinition(name="calculator", spec=calculator_spec, handler=calculator),
+            ToolDefinition(name="current_time", spec=time_spec, handler=current_time),
+        ]
     )

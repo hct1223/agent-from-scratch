@@ -97,3 +97,22 @@ def test_calculator_reports_division_by_zero(tmp_path: Path) -> None:
 
     assert result["ok"] is False
     assert result["error"]["code"] == "division_by_zero"
+
+
+def test_current_time_uses_shanghai_by_default(tmp_path: Path) -> None:
+    registry = build_default_registry(tmp_path)
+    result = registry_result(registry.execute("current_time", "{}"))
+
+    assert result["ok"] is True
+    assert result["result"]["timezone"] == "Asia/Shanghai"
+    assert result["result"]["iso8601"].endswith("+08:00")
+
+
+def test_current_time_rejects_unknown_timezone(tmp_path: Path) -> None:
+    registry = build_default_registry(tmp_path)
+    result = registry_result(
+        registry.execute("current_time", '{"timezone":"Mars/Olympus"}')
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "invalid_timezone"
