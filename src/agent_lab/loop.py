@@ -14,6 +14,19 @@ SYSTEM_PROMPT = """你是一个重视事实和边界的智能体。
 """
 
 EventCallback = Callable[[str], None]
+MAX_TOOL_OUTPUT_CHARS = 8000
+
+
+def truncate_tool_output(
+    output: str,
+    limit: int = MAX_TOOL_OUTPUT_CHARS,
+) -> str:
+    if len(output) <= limit:
+        return output
+    marker = "\n...[工具输出已截断]"
+    if len(marker) >= limit:
+        return marker[:limit]
+    return output[: limit - len(marker)] + marker
 
 
 class AgentError(RuntimeError):
@@ -57,10 +70,15 @@ class AgentRunner:
             for round_number in range(1, self._max_rounds + 1):
                 if on_event:
                     on_event("正在思考")
-                response = self._model.complete(
-                    self.messages,
-                    self._tools.specs(),
-                )
+                try:
+                    response = self._model.complete(
+                        self.messages,
+                        self._tools.specs(),
+                    )
+                except Exception as exc:
+                    raise AgentError(
+                        "模型请求失败，请检查网络、接口地址和模型配置"
+                    ) from exc
                 self.messages.append(response.assistant_message)
 
                 if not response.tool_calls:
@@ -76,7 +94,9 @@ class AgentRunner:
                 for call in response.tool_calls:
                     if on_event:
                         on_event(f"正在调用工具：{call.name}")
-                    output = self._tools.execute(call.name, call.arguments)
+                    output = truncate_tool_output(
+                        self._tools.execute(call.name, call.arguments)
+                    )
                     self.messages.append(
                         {
                             "role": "tool",
@@ -87,8 +107,7 @@ class AgentRunner:
                     tool_call_count += 1
                     if on_event:
                         on_event(f"工具完成：{call.name}")
+            raise AgentError(f"超过最大工具调用轮次：{self._max_rounds}")
         except Exception:
             self.messages = snapshot
             raise
-
-        raise AgentError("执行失败，请稍后重试")
