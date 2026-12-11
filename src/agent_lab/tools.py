@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import ast
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 
@@ -64,3 +67,88 @@ class ToolRegistry:
             )
 
         return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
+
+
+def _required_string(arguments: Mapping[str, Any], key: str) -> str:
+    value = arguments.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError("invalid_arguments", f"参数 {key} 必须是非空字符串")
+    return value
+
+
+def _number(value: Any) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ToolError("invalid_expression", "表达式只能包含数字")
+    if not math.isfinite(value):
+        raise ToolError("invalid_result", "计算结果必须是有限数值")
+    return value
+
+
+def _evaluate_expression(node: ast.AST) -> int | float:
+    if isinstance(node, ast.Expression):
+        return _evaluate_expression(node.body)
+    if isinstance(node, ast.Constant):
+        return _number(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        value = _evaluate_expression(node.operand)
+        return value if isinstance(node.op, ast.UAdd) else -value
+    if isinstance(node, ast.BinOp):
+        left = _evaluate_expression(node.left)
+        right = _evaluate_expression(node.right)
+        if isinstance(node.op, ast.Add):
+            return _number(left + right)
+        if isinstance(node.op, ast.Sub):
+            return _number(left - right)
+        if isinstance(node.op, ast.Mult):
+            return _number(left * right)
+        if isinstance(node.op, ast.Div):
+            if right == 0:
+                raise ToolError("division_by_zero", "不能除以零")
+            return _number(left / right)
+        if isinstance(node.op, ast.Mod):
+            if right == 0:
+                raise ToolError("division_by_zero", "不能对零取模")
+            return _number(left % right)
+        if isinstance(node.op, ast.Pow):
+            if abs(right) > 10:
+                raise ToolError("invalid_expression", "幂指数绝对值不能超过 10")
+            try:
+                return _number(left**right)
+            except (OverflowError, ValueError) as exc:
+                raise ToolError("invalid_result", "幂运算结果无效") from exc
+    raise ToolError("invalid_expression", "表达式包含不支持的语法")
+
+
+def calculator(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    expression = _required_string(arguments, "expression").strip()
+    if len(expression) > 200:
+        raise ToolError("invalid_expression", "表达式不能超过 200 个字符")
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError as exc:
+        raise ToolError("invalid_expression", "表达式语法错误") from exc
+    return {"expression": expression, "value": _evaluate_expression(tree)}
+
+
+def build_default_registry(sandbox_root: Path | None = None) -> ToolRegistry:
+    calculator_spec = {
+        "type": "function",
+        "function": {
+            "name": "calculator",
+            "description": "计算只包含数字、括号和基础算术运算符的表达式。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": {
+                        "type": "string",
+                        "description": "例如 2*(3+4)。",
+                    }
+                },
+                "required": ["expression"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    return ToolRegistry(
+        [ToolDefinition(name="calculator", spec=calculator_spec, handler=calculator)]
+    )

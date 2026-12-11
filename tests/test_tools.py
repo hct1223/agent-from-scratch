@@ -1,8 +1,11 @@
 import json
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from agent_lab.tools import ToolDefinition, ToolRegistry
+import pytest
+
+from agent_lab.tools import ToolDefinition, ToolRegistry, build_default_registry
 
 
 def registry_result(raw: str) -> dict[str, Any]:
@@ -52,3 +55,45 @@ def test_registry_returns_a_structured_error_for_unknown_tool() -> None:
 
     assert result["ok"] is False
     assert result["error"]["code"] == "unknown_tool"
+
+
+def test_calculator_evaluates_arithmetic(tmp_path: Path) -> None:
+    registry = build_default_registry(tmp_path)
+    result = registry_result(
+        registry.execute("calculator", '{"expression":"2*(3+4)"}')
+    )
+
+    assert result["ok"] is True
+    assert result["result"]["value"] == 14
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "__import__('os').getcwd()",
+        "name",
+        "2**100",
+        "2 +",
+    ],
+)
+def test_calculator_rejects_unsafe_or_invalid_input(
+    expression: str,
+    tmp_path: Path,
+) -> None:
+    registry = build_default_registry(tmp_path)
+    result = registry_result(
+        registry.execute("calculator", {"expression": expression})
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] in {"invalid_expression", "invalid_result"}
+
+
+def test_calculator_reports_division_by_zero(tmp_path: Path) -> None:
+    registry = build_default_registry(tmp_path)
+    result = registry_result(
+        registry.execute("calculator", '{"expression":"1/0"}')
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "division_by_zero"
