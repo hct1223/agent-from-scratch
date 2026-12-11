@@ -147,7 +147,36 @@ def current_time(arguments: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+MAX_FILE_BYTES = 20 * 1024
+
+
 def build_default_registry(sandbox_root: Path | None = None) -> ToolRegistry:
+    selected_root = Path("sandbox") if sandbox_root is None else sandbox_root
+    root = selected_root.resolve()
+
+    def sandboxed_reader(arguments: Mapping[str, Any]) -> dict[str, str]:
+        relative_path = _required_string(arguments, "path")
+        candidate = (root / relative_path).resolve()
+        try:
+            safe_relative = candidate.relative_to(root)
+        except ValueError as exc:
+            raise ToolError(
+                "path_outside_sandbox",
+                "只能读取 sandbox 目录中的文件",
+            ) from exc
+        if not candidate.is_file():
+            raise ToolError(
+                "file_not_found",
+                f"文件不存在：{safe_relative.as_posix()}",
+            )
+        if candidate.stat().st_size > MAX_FILE_BYTES:
+            raise ToolError("file_too_large", "文件不能超过 20 KB")
+        try:
+            content = candidate.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise ToolError("invalid_text", "文件不是有效的 UTF-8 文本") from exc
+        return {"path": safe_relative.as_posix(), "content": content}
+
     calculator_spec = {
         "type": "function",
         "function": {
@@ -184,9 +213,32 @@ def build_default_registry(sandbox_root: Path | None = None) -> ToolRegistry:
             },
         },
     }
+    file_spec = {
+        "type": "function",
+        "function": {
+            "name": "read_text_file",
+            "description": "读取 sandbox 目录中的 UTF-8 文本文件，最大 20 KB。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "相对于 sandbox 的文件路径，例如 sample.txt。",
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        },
+    }
     return ToolRegistry(
         [
             ToolDefinition(name="calculator", spec=calculator_spec, handler=calculator),
             ToolDefinition(name="current_time", spec=time_spec, handler=current_time),
+            ToolDefinition(
+                name="read_text_file",
+                spec=file_spec,
+                handler=sandboxed_reader,
+            ),
         ]
     )
